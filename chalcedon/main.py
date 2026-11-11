@@ -125,6 +125,12 @@ def evaluate_self_lensing_model(
     from scipy.signal import fftconvolve
     from tdpy.exoplanet import quadratic_limb_darkened_stellar_grid
 
+    physical_parameters = (period_days, source_radius_solar, source_mass_solar, lens_mass_solar, impact_parameter)
+    inputs = (time_days, limb_darkening_coefficients) + physical_parameters
+    if any(np.ma.is_masked(value) or np.iscomplexobj(value) for value in inputs):
+        raise ValueError("Self-lensing inputs must contain unmasked real values")
+    if not np.isfinite(physical_parameters).all():
+        raise ValueError("Self-lensing parameters must be finite")
     time_days = np.asarray(time_days, dtype=float)
     if time_days.ndim != 1 or time_days.size < 2 or not np.isfinite(time_days).all():
         raise ValueError("time_days must be a finite one-dimensional array")
@@ -132,7 +138,7 @@ def evaluate_self_lensing_model(
         raise ValueError("period, radii, and masses must be positive")
     if impact_parameter < 0.0:
         raise ValueError("impact_parameter must be nonnegative")
-    if grid_size < 101 or grid_size % 2 == 0:
+    if not isinstance(grid_size, int) or grid_size < 101 or grid_size % 2 == 0:
         raise ValueError("grid_size must be an odd integer of at least 101")
 
     period_seconds = period_days * 86400.0  # [s]

@@ -1,7 +1,5 @@
 # Chalcedon
 
-The name comes from [ancient Chalcedon](https://en.wikipedia.org/wiki/Chalcedon), in present-day Kadikoy, Istanbul. Here, Chalcedon names the lens-physics layer that turns a mass distribution into deflections and lensed images.
-
 ## Overview
 Follow light through a specified lens configuration with Chalcedon. Provide a
 host lens, source, subhalos, and external shear to calculate deflections,
@@ -17,6 +15,12 @@ Chalcedon provides the gravitational-lensing engines used by PCAT, Ephesos, and 
 - Truncated-halo mass kernels (`retr_mcutfrommscl`, `retr_mcut`).
 - Einstein-radius and self-lensing utilities (`retr_radieins_inft`, `retr_radieinsfromsmax`, `retr_radieinssbin`, `retr_amplslen`, `retr_magnpntslens`, `evaluate_self_lensing_model`) used by ephesos and PCAT.
 - Cosmological lensing distances and critical density (`retr_adislenssour`, `retr_mdencrit`, `retr_ratimassbeinsqrd`).
+
+`evaluate_self_lensing_model()` requires finite, unmasked real time coordinates
+and physical parameters. Periods, radii, and masses must be positive; the impact
+parameter may be zero. Masked and complex inputs are rejected before orbital
+calculations. Real lists, tuples, arrays, and fully unmasked time containers are
+supported. The stellar-grid size must be an odd integer of at least 101.
 
 ## Native strong-lens models
 
@@ -167,3 +171,7 @@ Install `python -m pip install -e '.[bokeh]'` to create the interactive companio
 
 ## Inspecting the result
 Look at the deflections and magnification alongside the rendered image. A convincing-looking arc is more useful when I can trace it back to the supplied mass and light profiles and check the numerical resolution.
+
+## Name
+
+The name comes from [ancient Chalcedon](https://en.wikipedia.org/wiki/Chalcedon), in present-day Kadikoy, Istanbul. Here, Chalcedon names the lens-physics layer that turns a mass distribution into deflections and lensed images.

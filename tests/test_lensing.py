@@ -126,6 +126,67 @@ def test_truncation_mass_rejects_nonpositive_ratio(radius_ratio):
         chalcedon.retr_mcutfrommscl(radius_ratio)
 
 
+@pytest.mark.parametrize("parameter", [
+    "period_days", "source_radius_solar", "source_mass_solar", "lens_mass_solar", "impact_parameter",
+])
+@pytest.mark.parametrize("value", [np.nan, np.inf, np.ma.array(0.6, mask=True), 0.6 + 0j])
+def test_self_lensing_rejects_invalid_parameters_before_grid(monkeypatch, parameter, value):
+    def unexpected_grid(*args, **kwargs):
+        pytest.fail("Invalid self-lensing parameters reached stellar-grid construction")
+
+    monkeypatch.setattr("tdpy.exoplanet.quadratic_limb_darkened_stellar_grid", unexpected_grid)
+    arguments = dict(
+        period_days=30.0,  # [day]
+        source_radius_solar=1.0,  # [R_Sun]
+        source_mass_solar=1.0,  # [M_Sun]
+        lens_mass_solar=0.6,  # [M_Sun]
+        impact_parameter=0.2,
+        grid_size=101,
+    )
+    arguments[parameter] = value
+    with pytest.raises(ValueError, match="finite|unmasked real"):
+        chalcedon.evaluate_self_lensing_model(np.array([-0.1, 0.0, 0.1]), **arguments)  # [day]
+
+
+@pytest.mark.parametrize("time_days", [
+    np.ma.array([-0.1, 0.0, 0.1], mask=[False, True, False]),
+    np.array([-0.1, 0.0, 0.1], dtype=complex),
+    np.array([-0.1, 0.0 + 0.05j, 0.1]),
+])
+def test_self_lensing_rejects_masked_or_complex_times_before_grid(monkeypatch, time_days):
+    def unexpected_grid(*args, **kwargs):
+        pytest.fail("Invalid self-lensing times reached stellar-grid construction")
+
+    monkeypatch.setattr("tdpy.exoplanet.quadratic_limb_darkened_stellar_grid", unexpected_grid)
+    original = time_days.copy()
+    with pytest.raises(ValueError, match="unmasked real"):
+        chalcedon.evaluate_self_lensing_model(
+            time_days, period_days=30.0, source_radius_solar=1.0,
+            source_mass_solar=1.0, lens_mass_solar=0.6, grid_size=101,
+        )
+    np.testing.assert_array_equal(np.ma.getdata(time_days), np.ma.getdata(original))
+    np.testing.assert_array_equal(np.ma.getmaskarray(time_days), np.ma.getmaskarray(original))
+
+
+@pytest.mark.parametrize("container", [list, tuple, np.asarray, np.ma.array])
+def test_self_lensing_preserves_real_time_containers(container):
+    reference_times = np.array([-0.1, 0.0, 0.1])  # [day]
+    time_days = container(reference_times)
+    arguments = dict(
+        period_days=30.0,  # [day]
+        source_radius_solar=1.0,  # [R_Sun]
+        source_mass_solar=1.0,  # [M_Sun]
+        lens_mass_solar=0.6,  # [M_Sun]
+        impact_parameter=0.2,
+        grid_size=101,
+    )
+    expected = chalcedon.evaluate_self_lensing_model(reference_times, **arguments)
+    actual = chalcedon.evaluate_self_lensing_model(time_days, **arguments)
+    np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(time_days, reference_times)
+    assert not np.ma.is_masked(time_days)
+
+
 def test_self_lensing_model_brightens_symmetrically_near_foreground_conjunction():
     time_days = np.linspace(-0.5, 0.5, 101)  # [day]
 
