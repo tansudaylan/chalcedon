@@ -17,7 +17,7 @@ Chalcedon provides the gravitational-lensing engines used by PCAT, Ephesos, and 
 - Cosmological lensing distances and critical density (`retr_adislenssour`, `retr_mdencrit`, `retr_ratimassbeinsqrd`).
 
 `evaluate_self_lensing_model()` requires finite, unmasked real time coordinates
-and physical parameters. Periods, radii, and masses must be positive; the impact
+and physical parameters. Periods, radii, and masses must be positive. The impact
 parameter may be zero. Masked and complex inputs are rejected before orbital
 calculations. Real lists, tuples, arrays, and fully unmasked time containers are
 supported. The stellar-grid size must be an odd integer of at least 101.
@@ -27,6 +27,12 @@ supported. The stellar-grid size must be an odd integer of at least 101.
 `chalcedon.strong_lensing` provides composable `LensModel`, `LensEquationSolver`, `LensCosmo`, and `LensModelExtensions` interfaces. They calculate deflections, source-plane coordinates, numerical Jacobians, convergence, magnification, image positions, critical curves, and caustics. Supported mass profiles include SIS, SIE, EPL, point mass, shear, convergence, NFW, truncated NFW, core-truncated NFW, cored NFW, pseudo double-power-law, ULDM soliton, circular Gaussian, and elliptical NFW/Hernquist. Coordinates, Einstein radii, and angular scale radii use arcseconds. Multiple lens planes use distance-weighted ray propagation with Astropy cosmology.
 
 `chalcedon.imaging` supplies flux-normalized Sersic, Gaussian, Hernquist, interpolated-image, and Cartesian-shapelet light models, angular coordinate grids, point sources, and PSF convolution. The `ImageModel` evaluates the lens equation on supersampled coordinates, convolves the fine scene, and sums subpixel count rates into detector pixels. Mejiro defaults to these calculations with `backend="chalcedon"` without loading Lenstronomy and retains a separate Lenstronomy backend for comparisons.
+
+Pixel PSF kernels must contain unmasked real values. Fully unmasked NumPy
+containers are supported, and the selected kernel normalization is preserved.
+If interpolation at a requested sampling scale erases the kernel or produces
+a nonfinite sum, convolution raises an error rather than returning NaNs. The
+interpolation is not a flux-integrating resampling method.
 
 Elliptical halo profiles are integrated directly from their projected density using inherited CSE parameter conventions. Sersic half-light constants use the inverse incomplete gamma function. Finite-difference Jacobians and grid-seeded image solving need sufficiently fine steps and grids for the desired accuracy. Unsupported profiles, extinction and special rendering options, and JAX execution raise explicit errors. The included lensing engine uses NumPy and SciPy.
 
@@ -39,6 +45,8 @@ and a reference `z_source` behind every lens plane. Its mass-profile parameters
 specify reduced deflections at that reference redshift. Changing a component's
 source redshift changes the distance ratios while keeping the physical lens
 distribution fixed. Lenses at or behind that source contribute zero deflection.
+The reference source redshift must be finite and positive, including when there
+are no lens profiles.
 Profiles at the same redshift can represent separate parts of one galaxy.
 
 `LensModel.ray_shooting(..., z_source=...)` exposes the same calculation for
@@ -74,7 +82,7 @@ normalization, and position using only the source at redshift 1.5. The same
 fitted halo then predicts the nearer source at redshift 0.5, which lies in
 front of the original line-of-sight halo.
 
-![Synthetic line-of-sight and lens-plane halo images, with residuals for a fitted distant source and a held-out nearer source](examples/visuals/halo_redshift_comparison_20261025_203918_242821.png)
+![Synthetic line-of-sight and lens-plane halo images, with residuals for a fitted distant source and a held-out nearer source](examples/visuals/chalcedon_halo_redshift_comparison_20261025_203918_242821.png)
 
 The far-source relative image difference falls from 20% to 2.6%. For the
 nearer source, the fitted model differs by 7.3%. Each percentage is the
@@ -86,10 +94,9 @@ The fit reaches the upper bounds on scale radius and horizontal position.
 The allowed angular scale spans one third of a pixel to the field half-width,
 the halo center stays within the image field, and the nonnegative reduced
 normalization is bounded by the host's 1 arcsec Einstein angle. The truncation
-radius remains fixed at 0.5 arcsec. These illustrative bounds constrain the
-reported minimum. The calculation has neither image noise nor a posterior
-over lens and source properties, so the residuals alone cannot establish
-observational distinguishability.
+radius remains fixed at 0.5 arcsec. These bounds define the reported minimum.
+Assessing observational distinguishability requires image noise and uncertainty
+over lens and source properties.
 
 Timestamped NPZ files retain the original, initial, and fitted images,
 residuals, source and lens parameters, fit bounds and active-bound flags,
@@ -118,7 +125,7 @@ The analytic example uses white backgrounds with black axes. Add
 `--typeplotback dark` for black backgrounds with white axes, or pass
 `typeplotback='dark'` to its `run_example()` function from Python.
 
-![Chalcedon analytic deflection and magnification maps](examples/visuals/microlens_caustic.png)
+![Chalcedon analytic deflection and magnification maps](examples/visuals/chalcedon_microlens_caustic_20261023_104118.png)
 
 The left panel shows the deflection amplitude returned by `chalcedon.retr_caustics()`. The right panel shows the resulting magnification map and contour candidates. Host and subhalo positions are marked explicitly. Both panels show deterministic predictions from the example's stated parameters. No observed image data enter the calculation.
 
@@ -135,7 +142,7 @@ python examples/microlens_caustic.py --animate --frames 48
 python examples/microlens_caustic.py --animate --frames 48 --typeplotback dark
 ```
 
-![Native lens and source motion with critical curves, caustics, and image positions](examples/visuals/moving_lens_20261025_142326.gif)
+![Native lens and source motion with critical curves, caustics, and image positions](examples/visuals/chalcedon_moving_lens_20261025_142326.gif)
 
 The Einstein angle is 0.9 arcsec and the external shear components are 0.18
 and 0.04. Across the frames, phase $\phi$ advances uniformly from 0 to $2\pi$.
@@ -159,19 +166,20 @@ The [`truncation_mass.ipynb` notebook](examples/truncation_mass.ipynb) calls the
 same plotting function and shows the dimensionless mass ratios at selected
 cutoff radii.
 
-Add `--typeplotback dark` for black backgrounds with white axes in both the
-static and HTML figures. The Python entry points also accept
-`typeplotback='dark'` and inherit a surrounding TDpy theme when it is omitted.
+Add `--typevisuback dark` for black backgrounds with white axes in both the
+static and HTML figures. Dark outputs have a `darktheme` filename tag. The
+Python entry points also accept `typevisuback='dark'` and inherit a surrounding
+TDpy theme when it is omitted. The earlier `typeplotback` option remains available.
 
-![Dimensionless truncation mass across cutoff radius](examples/visuals/truncation_mass.png)
+![Dimensionless truncation mass across cutoff radius](examples/visuals/chalcedon_truncation_mass_20261023_104110.png)
 
-Install `python -m pip install -e '.[bokeh]'` to create the interactive companion at `examples/visuals/truncation_mass.html`.
+Install `python -m pip install -e '.[bokeh]'` to create a timestamped interactive companion in `examples/visuals/`. The static figure and HTML share a timestamp. Existing destinations are refused, so a same-second collision requires rerunning with a later timestamp. The retained `chalcedon_truncation_mass.html` is an earlier output.
 
-`retr_mcutfrommscl(radius_ratio)` accepts scalars or NumPy arrays and returns the dimensionless mass ratio. At equal cutoff and scale radii, the ratio is $\pi/4 - 1/2$. The mass increases monotonically with cutoff radius for the assumed truncated profile. Use `retr_mcut` to calculate the corresponding halo mass from the profile normalization, angular radii, lens distance, and critical surface density. The returned masses follow the assumed analytic profile, with no halo-mass measurements used.
+`retr_mcutfrommscl(radius_ratio)` accepts finite, positive, unmasked real scalars or arrays and returns the dimensionless mass ratio. Equivalent scaled expressions avoid intermediate overflow and premature underflow at extreme ratios. At equal cutoff and scale radii, the ratio is $\pi/4 - 1/2$. The mass increases monotonically with cutoff radius for the assumed truncated profile. Use `retr_mcut` to calculate the corresponding halo mass from the profile normalization, angular radii, lens distance, and critical surface density. The returned masses follow the assumed analytic profile, with no halo-mass measurements used.
 
 ## Inspecting the result
 Look at the deflections and magnification alongside the rendered image. A convincing-looking arc is more useful when I can trace it back to the supplied mass and light profiles and check the numerical resolution.
 
 ## Name
 
-The name comes from [ancient Chalcedon](https://en.wikipedia.org/wiki/Chalcedon), in present-day Kadikoy, Istanbul. Here, Chalcedon names the lens-physics layer that turns a mass distribution into deflections and lensed images.
+The name comes from [ancient Chalcedon](https://www.numistr.org/en/historical-narratives/34099-chalcedon-city-of-the-blind-the-ancient-name-of-kadikoy), in present-day Kadikoy, Istanbul. Here, Chalcedon names the lens-physics layer that turns a mass distribution into deflections and lensed images.

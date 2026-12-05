@@ -8,18 +8,26 @@ from scipy.ndimage import map_coordinates, gaussian_filter, zoom
 from scipy.signal import fftconvolve
 from scipy.special import gamma, gammaincinv, eval_hermite, factorial
 from tdpy.numerics import gaussian_sigma_from_fwhm
+from tdpy.numerics import has_masked_or_complex_values
+from tdpy.statistics import normalize_by_sum
+
+from tdpy.numerics import gaussian_peak_profile
+
+from tdpy.astro import flux_from_magnitude_at_zeropoint
+
+from tdpy.astro import magnitude_from_flux_at_zeropoint as _magnitude_from_flux_at_zeropoint
 
 from .strong_lensing import ellipticity_to_axis_ratio, projected_halo_density, LensEquationSolver
 
 
 def magnitude2cps(magnitude, magnitude_zero_point):
-    return 10.0**(-0.4 * (np.asarray(magnitude) - magnitude_zero_point))
+    return flux_from_magnitude_at_zeropoint(np.asarray(magnitude), magnitude_zero_point)
 
 
 def cps2magnitude(cps, magnitude_zero_point):
     if np.any(np.asarray(cps) <= 0):
         raise ValueError('Count rate must be positive')
-    return magnitude_zero_point - 2.5 * np.log10(cps)
+    return _magnitude_from_flux_at_zeropoint(cps, magnitude_zero_point, zeropoint_first=True)
 
 
 def make_grid_with_coordtransform(numPix, deltapix, subgrid_res=1, left_lower=False, inverse=False):
@@ -90,7 +98,7 @@ class LightModel:
             return amplitude * np.exp(-concentration * ((radius / scale)**(1.0 / index) - 1.0))
         if model.startswith('GAUSSIAN'):
             width = parameters['sigma']
-            return amplitude * np.exp(-0.5 * (radius / width)**2) / (2.0 * np.pi * width**2)
+            return amplitude * gaussian_peak_profile(radius, 0, width) / (2.0 * np.pi * width**2)
         if model.startswith('HERNQUIST'):
             return amplitude * projected_halo_density(np.maximum(radius, 1e-10), 'HERNQUIST',
                                                       {'Rs': parameters['Rs'], 'sigma0': 1.0})
@@ -110,8 +118,8 @@ class LightModel:
         for order in range(parameters['n_max'] + 1):
             for first_order in range(order, -1, -1):
                 second_order = order - first_order
-                first = eval_hermite(first_order, offset_x / scale) * np.exp(-0.5 * (offset_x / scale)**2)
-                second = eval_hermite(second_order, offset_y / scale) * np.exp(-0.5 * (offset_y / scale)**2)
+                first = eval_hermite(first_order, offset_x / scale) * gaussian_peak_profile(offset_x, 0, scale)
+                second = eval_hermite(second_order, offset_y / scale) * gaussian_peak_profile(offset_y, 0, scale)
                 normalization = np.sqrt(2.0**order * factorial(first_order) * factorial(second_order) * np.pi)
                 result += amplitudes[position] * first * second / normalization
                 position += 1
@@ -180,17 +188,21 @@ class PSF:
         self.input_kernel = None
         self.kernel_point_source = None
         if psf_type == 'PIXEL':
+            if has_masked_or_complex_values(kwargs['kernel_point_source']):
+                raise ValueError('PSF kernel must contain unmasked real values')
             kernel = np.asarray(kwargs['kernel_point_source'], dtype=float)
             if kernel.ndim != 2 or not np.isfinite(kernel).all() or kernel.sum() <= 0:
                 raise ValueError('PSF kernel must be a finite two-dimensional array with positive sum')
             factor = kwargs.get('point_source_supersampling_factor', 1)
             if not isinstance(factor, (int, np.integer)) or factor < 1:
                 raise ValueError('PSF sampling factor must be a positive integer')
-            self.input_kernel = (kernel / kernel.sum()
+            self.input_kernel = (normalize_by_sum(kernel)
                                  if kwargs.get('kernel_point_source_normalisation', True) else kernel)
             if factor != 1:
                 kernel = zoom(kernel, 1.0 / factor, order=1)
-            self.kernel_point_source = kernel / kernel.sum() * self.input_kernel.sum()
+            if not np.isfinite(kernel).all() or not np.isfinite(kernel.sum()) or kernel.sum() <= 0:
+                raise ValueError('Resampled PSF kernel must have a finite positive sum')
+            self.kernel_point_source = normalize_by_sum(kernel) * self.input_kernel.sum()
 
     def convolve(self, image, pixel_scale, sampling_factor=1):
         if self.psf_type == 'PIXEL':
@@ -198,7 +210,9 @@ class PSF:
             kernel = self.input_kernel
             if sampling_factor != factor:
                 kernel = zoom(kernel, sampling_factor / factor, order=1)
-                kernel = kernel / kernel.sum() * self.input_kernel.sum()
+                if not np.isfinite(kernel).all() or not np.isfinite(kernel.sum()) or kernel.sum() <= 0:
+                    raise ValueError('Resampled PSF kernel must have a finite positive sum')
+                kernel = normalize_by_sum(kernel) * self.input_kernel.sum()
             return fftconvolve(image, kernel, mode='same')
         if self.psf_type == 'GAUSSIAN':
             sigma = gaussian_sigma_from_fwhm(self.kwargs['fwhm']) / pixel_scale

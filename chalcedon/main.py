@@ -6,6 +6,14 @@ import tdpy
 
 from tdpy import summgene
 
+from tdpy.astro import days_per_julian_year
+
+from tdpy.astro import rounded_light_speed_m_s
+
+from tdpy.exoplanet import semimajor_axis_from_gravitational_parameter as _semimajor_axis_kernel
+
+from tdpy.exoplanet import unwrapped_orbital_angle
+
 
 def retr_radieins_inft( \
                        # velocity dispersion [km/s]
@@ -15,7 +23,7 @@ def retr_radieins_inft( \
     Calculate the Einstein radius for a source position at infinity
     '''
     
-    radieins = 4 * np.pi * (dispvelo / 3e5)**2 * (180. / np.pi * 3600.) # [arcsec]
+    radieins = 4 * np.pi * (dispvelo / (rounded_light_speed_m_s() / 1000.))**2 * (180. / np.pi * 3600.) # [arcsec]
     
     return radieins
 
@@ -32,12 +40,17 @@ def retr_dflxslensing(time, epocslen, amplslen, duratrantotl):
     return dflxslensing
 
 
+def einstein_mass_normalization():
+    """Return the historical lens-mass normalization for Gpc distances and arcsecond angles [M_sun]."""
+    return 10**11.09
+
+
 def retr_angleinscosm(masslens, distlenssour, distlens, distsour):
     '''
     Return Einstein radius for a cosmological source and lens.
     '''
     
-    angleins = np.sqrt(masslens / 10**(11.09) * distlenssour / distlens / distsour)
+    angleins = np.sqrt(masslens / einstein_mass_normalization() * distlenssour / distlens / distsour)
     
     return angleins
 
@@ -90,7 +103,7 @@ def retr_radieinssbin( \
     '''
     
     # Equation 6 in Masuda Hotokezaka 2019, with Kepler's third law for the separation
-    smax = (peri / 365.25)**(2. / 3.) * (masscomp + massstar)**(1. / 3.) # [AU]
+    smax = (peri / days_per_julian_year())**(2. / 3.) * (masscomp + massstar)**(1. / 3.) # [AU]
     radieins = retr_radieinsfromsmax(masscomp, smax) # [R_S]
     
     return radieins
@@ -101,7 +114,8 @@ def retr_magnpntslens(distnorm):
     Return the magnification of a point lens at a source-lens separation in units of the Einstein radius.
     '''
     
-    magn = (distnorm**2 + 2.) / (distnorm * np.sqrt(distnorm**2 + 4.))
+    radius = np.hypot(distnorm, 2.)
+    magn = np.divide(distnorm, radius) + np.divide(1., distnorm) * np.divide(2., radius)
     
     return magn
 
@@ -119,6 +133,7 @@ def evaluate_self_lensing_model(
 ):
     """Integrate point-lens magnification over a limb-darkened stellar disk and return the relative flux."""
 
+    from astropy import units as u
     from astropy.constants import G, M_sun, R_sun, c
     from scipy.integrate import quad
     from scipy.ndimage import map_coordinates
@@ -141,9 +156,9 @@ def evaluate_self_lensing_model(
     if not isinstance(grid_size, int) or grid_size < 101 or grid_size % 2 == 0:
         raise ValueError("grid_size must be an odd integer of at least 101")
 
-    period_seconds = period_days * 86400.0  # [s]
+    period_seconds = period_days * u.day.to(u.second)  # [s]
     total_mass = (source_mass_solar + lens_mass_solar) * M_sun
-    semimajor_axis = (G * total_mass * period_seconds**2 / (4.0 * np.pi**2)) ** (1.0 / 3.0)
+    semimajor_axis = _semimajor_axis_kernel(G * total_mass, period_seconds)
     source_radius = source_radius_solar * R_sun
     semimajor_axis_source_radii = (semimajor_axis / source_radius).decompose().value
     cosine_inclination = impact_parameter / semimajor_axis_source_radii
@@ -183,7 +198,7 @@ def evaluate_self_lensing_model(
     )[0] / pixel_size**2
     excess_flux_grid = fftconvolve(stellar_brightness, pixel_kernel, mode="full")
 
-    orbital_phase = 2.0 * np.pi * time_days / period_days
+    orbital_phase = unwrapped_orbital_angle(time_days, period_days)
     lens_x = semimajor_axis_source_radii * np.sin(orbital_phase)
     lens_y = impact_parameter * np.cos(orbital_phase)
     lens_z = semimajor_axis_source_radii * sine_inclination * np.cos(orbital_phase)
@@ -212,17 +227,44 @@ def retr_adislenssour(adislens, adissour, redslens, redssour):
 def retr_mcutfrommscl(fracacutasca):
     """Return the truncated NFW mass in units of the scale mass for a positive cutoff-to-scale-radius ratio."""
 
+    def contains_missing_or_complex(value):
+        if isinstance(value, (list, tuple)):
+            return any(contains_missing_or_complex(item) for item in value)
+        if np.ma.is_masked(value) or np.iscomplexobj(value):
+            return True
+        if isinstance(value, np.ndarray) and value.dtype.kind == "O":
+            return any(contains_missing_or_complex(item) for item in value.flat)
+        return False
+
+    if contains_missing_or_complex(fracacutasca):
+        raise ValueError("The cutoff-to-scale-radius ratio must contain unmasked real values.")
     radius_ratio = np.asarray(fracacutasca, dtype=float)
-    if np.any(radius_ratio <= 0):
-        raise ValueError("The cutoff-to-scale-radius ratio must be positive.")
+    if not np.isfinite(radius_ratio).all() or np.any(radius_ratio <= 0):
+        raise ValueError("The cutoff-to-scale-radius ratio must be finite and positive.")
 
-    mcut = radius_ratio**2 / (radius_ratio**2 + 1.)**2 * (
-        (radius_ratio**2 - 1.) * np.log(radius_ratio)
-        + radius_ratio * np.pi
-        - (radius_ratio**2 + 1.)
+    small = radius_ratio < np.sqrt(np.finfo(float).tiny)
+    large = radius_ratio > np.sqrt(np.sqrt(np.finfo(float).max))
+    ordinary = ~(small | large)
+    mcut = np.empty_like(radius_ratio)
+    values = radius_ratio[ordinary]
+    mcut[ordinary] = values**2 / (values**2 + 1.)**2 * (
+        (values**2 - 1.) * np.log(values)
+        + values * np.pi
+        - (values**2 + 1.)
     )
+    with np.errstate(under="ignore"):
+        values = radius_ratio[small]
+        squared = values**2
+        log_values = np.log(values)
+        bracket = (squared - 1.) * log_values + values * np.pi - (squared + 1.)
+        mcut[small] = values * (values * bracket / (1. + squared)**2)
+        values = radius_ratio[large]
+        inverse = 1. / values
+        inverse_squared = inverse**2
+        mcut[large] = ((1. - inverse_squared) * np.log(values) + np.pi * inverse
+                       - (1. + inverse_squared)) / (1. + inverse_squared)**2
 
-    return mcut
+    return mcut[()] if mcut.ndim == 0 else mcut
 
 
 def retr_mcut(defs, asca, acut, adislens, mdencrit):

@@ -3,6 +3,7 @@
 import numpy as np
 from scipy.special import beta, hyp2f1
 from functools import lru_cache
+from tdpy.angles import unit_circle_ordinate
 
 
 def _projected_radial_function(radius):
@@ -10,7 +11,7 @@ def _projected_radial_function(radius):
     values = np.ones_like(radius)
     inner = radius < 1.0
     outer = radius > 1.0
-    values[inner] = np.arccosh(1.0 / radius[inner]) / np.sqrt(1.0 - radius[inner]**2)
+    values[inner] = np.arccosh(1.0 / radius[inner]) / unit_circle_ordinate(radius[inner], floating_one=True)
     values[outer] = np.arccos(1.0 / radius[outer]) / np.sqrt(radius[outer]**2 - 1.0)
     return values
 
@@ -245,6 +246,7 @@ class LensModel:
         self.lens_redshift_list = lens_redshift_list
         if multi_plane:
             if (cosmo is None or z_source is None or lens_redshift_list is None
+                    or not np.isfinite(z_source) or z_source <= 0.0
                     or len(lens_redshift_list) != len(self.lens_model_list)
                     or any(not 0 < redshift < z_source for redshift in lens_redshift_list)):
                 raise ValueError('Multiple lens planes require valid redshifts and an Astropy cosmology')

@@ -11,13 +11,25 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from chalcedon import retr_mcutfrommscl
+from chalcedon.paths import prefix_visual_filename
+from tdpy.paths import utc_second_timestamp
 from tdpy.plotting import plot_background_colors, save_plot, themed_plot
+
+
+def visual_output_path(output_path, typeplotback=None):
+    output_path = prefix_visual_filename(Path(output_path))
+    if plot_background_colors(typeplotback)[0] == 'black' and 'darktheme' not in output_path.stem.split('_'):
+        output_path = output_path.with_name(output_path.stem + '_darktheme' + output_path.suffix)
+    return output_path
 
 
 @themed_plot
 def run_example(output_path):
     """Generate the dimensionless truncation-mass figure."""
 
+    output_path = visual_output_path(output_path)
+    if output_path.exists() or output_path.is_symlink():
+        raise FileExistsError(output_path)
     radius_ratio = np.logspace(-2.0, 2.0, 500)
     mass_ratio = retr_mcutfrommscl(radius_ratio)
 
@@ -46,6 +58,10 @@ def run_example(output_path):
 @themed_plot
 def run_bokeh_example(output_path):
     """Write an interactive version of the truncation-mass curve."""
+
+    output_path = visual_output_path(output_path)
+    if output_path.exists() or output_path.is_symlink():
+        raise FileExistsError(output_path)
 
     from bokeh.models import HoverTool
     from bokeh.plotting import figure
@@ -84,7 +100,8 @@ def run_bokeh_example(output_path):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     add_plot_arguments(parser)
-    parser.add_argument('--typeplotback', choices=('white', 'dark'), default='white')
+    parser.add_argument('--typevisuback', '--typeplotback', dest='typevisuback',
+                        choices=('white', 'dark'), default='white')
     parser.add_argument(
         "--bokeh",
         action="store_true",
@@ -93,10 +110,17 @@ def main() -> None:
     arguments = parser.parse_args()
     visuals_directory = Path(__file__).parent / "visuals"
     visuals_directory.mkdir(parents=True, exist_ok=True)
-    output_path = visuals_directory / f"truncation_mass.{arguments.typefileplot}"
-    run_example(output_path, typeplotback=arguments.typeplotback)
+    timestamp = utc_second_timestamp()
+    output_path = visual_output_path(
+        visuals_directory / f"truncation_mass_{timestamp}.{arguments.typefileplot}", arguments.typevisuback
+    )
+    html_path = visual_output_path(visuals_directory / f"truncation_mass_{timestamp}.html", arguments.typevisuback)
+    for destination in (output_path, html_path) if arguments.bokeh else (output_path,):
+        if destination.exists() or destination.is_symlink():
+            raise FileExistsError(destination)
+    run_example(output_path, typevisuback=arguments.typevisuback)
     if arguments.bokeh:
-        run_bokeh_example(visuals_directory / "truncation_mass.html", typeplotback=arguments.typeplotback)
+        run_bokeh_example(html_path, typevisuback=arguments.typevisuback)
 
 
 if __name__ == "__main__":

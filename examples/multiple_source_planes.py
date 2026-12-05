@@ -1,8 +1,6 @@
 """Render two synthetic source planes through one reference-normalized lens scene."""
 
 import argparse
-from datetime import datetime, timezone
-import hashlib
 import json
 from pathlib import Path
 
@@ -16,9 +14,11 @@ from scipy.optimize import least_squares
 
 from chalcedon import ImageModel, LensModel, LightModel, PixelGrid, PSF
 from chalcedon.imaging import make_grid_with_coordtransform
-from chalcedon.paths import get_repository_path
+from chalcedon.paths import get_repository_path, prefix_visual_filename
 from tdpy.cli import add_plot_arguments
+from tdpy.paths import local_second_timestamp, utc_microsecond_timestamp
 from tdpy.plotting import save_bokeh_html, save_figure
+from tdpy.serialization import file_sha256
 from tdpy.verbosity import print
 
 
@@ -111,19 +111,34 @@ def compare_halo_redshifts():
     return truth, before, fitted, extent, metadata
 
 
-def run_halo_redshift_comparison(output_directory, typefileplot='png', typeplotback='white'):
+def resolve_background(typeplotback, typevisuback):
+    if typevisuback is not None and typeplotback is not None and typevisuback != typeplotback:
+        raise ValueError('typevisuback and typeplotback must agree')
+    background = typevisuback if typevisuback is not None else typeplotback
+    if background is None:
+        background = 'white'
+    if background not in {'white', 'dark'}:
+        raise ValueError('typevisuback must be white or dark')
+    return background
+
+
+def run_halo_redshift_comparison(output_directory, typefileplot='png', typeplotback=None, *, typevisuback=None):
     """Save measured image differences for a specified synthetic halo-redshift fit."""
+    typeplotback = resolve_background(typeplotback, typevisuback)
     if typefileplot not in {'png', 'pdf'}:
         raise ValueError('typefileplot must be png or pdf')
-    timestamp = datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')
-    stem = Path(output_directory) / f'halo_redshift_comparison_{timestamp}'
-    paths = {'figure': stem.with_suffix('.' + typefileplot), 'data': stem.with_suffix('.npz')}
+    timestamp = utc_microsecond_timestamp()
+    theme_tag = '_darktheme' if typeplotback == 'dark' else ''
+    stem = Path(output_directory) / f'halo_redshift_comparison{theme_tag}_{timestamp}'
+    paths = {
+        'figure': prefix_visual_filename(stem.with_suffix('.' + typefileplot)),
+        'data': stem.with_suffix('.npz'),
+    }
     if any(path.exists() for path in paths.values()):
         raise FileExistsError('Refusing to overwrite an earlier halo-redshift comparison')
-    print(f'Reading from {Path(__file__).name}...')
-    source_digest = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    source_digest = file_sha256(Path(__file__), display_path=Path(__file__).name)
     truth, before, fitted, extent, inputs = compare_halo_redshifts()
-    if hashlib.sha256(Path(__file__).read_bytes()).hexdigest() != source_digest:
+    if file_sha256(Path(__file__), display_path=Path(__file__).name) != source_digest:
         raise RuntimeError('Example source changed during the fit; outputs were left unwritten')
     inputs['source_sha256'] = source_digest
     inputs['fit_bounds_description'] = (
@@ -166,14 +181,18 @@ def run_halo_redshift_comparison(output_directory, typefileplot='png', typeplotb
     return paths
 
 
-def run_example(output_directory, typefileplot='png', typeplotback='white'):
+def run_example(output_directory, typefileplot='png', typeplotback=None, *, typevisuback=None):
+    typeplotback = resolve_background(typeplotback, typevisuback)
     if typefileplot not in {'png', 'pdf'}:
         raise ValueError('typefileplot must be png or pdf')
-    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
-    stem = Path(output_directory) / f'multiple_source_planes_{timestamp}'
-    paths = {name: stem.with_suffix(suffix) for name, suffix in (
-        ('figure', '.' + typefileplot), ('data', '.npz'), ('bokeh', '.html'),
-    )}
+    timestamp = local_second_timestamp()
+    theme_tag = '_darktheme' if typeplotback == 'dark' else ''
+    stem = Path(output_directory) / f'multiple_source_planes{theme_tag}_{timestamp}'
+    paths = {
+        'figure': prefix_visual_filename(stem.with_suffix('.' + typefileplot)),
+        'data': stem.with_suffix('.npz'),
+        'bokeh': prefix_visual_filename(stem.with_suffix('.html')),
+    }
     if any(path.exists() for path in paths.values()):
         raise FileExistsError('Refusing to overwrite an earlier multi-source example')
     images, extent, inputs = build_scene()
@@ -213,14 +232,15 @@ def run_example(output_directory, typefileplot='png', typeplotback='white'):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_plot_arguments(parser)
-    parser.add_argument('--typeplotback', choices=('white', 'dark'), default='white')
+    parser.add_argument('--typevisuback', '--typeplotback', dest='typevisuback',
+                        choices=('white', 'dark'), default='white')
     parser.add_argument('--output-directory', type=Path,
                         default=get_repository_path() / 'examples' / 'visuals')
     parser.add_argument('--compare-halos', action='store_true',
                         help='fit a lens-plane halo to a synthetic line-of-sight-halo image')
     arguments = parser.parse_args()
     runner = run_halo_redshift_comparison if arguments.compare_halos else run_example
-    runner(arguments.output_directory, arguments.typefileplot, arguments.typeplotback)
+    runner(arguments.output_directory, arguments.typefileplot, typevisuback=arguments.typevisuback)
 
 
 if __name__ == '__main__':

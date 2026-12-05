@@ -5,6 +5,101 @@ from chalcedon import LensModel, LightModel, PixelGrid, PSF, ImageModel
 from chalcedon.imaging import magnitude2amplitude, make_grid_with_coordtransform
 
 
+@pytest.mark.parametrize('magnitude', [
+    21.3,
+    np.float32(22.7),
+    np.array([18.2, 22.7, np.nan], dtype=np.float32),
+    np.ma.array([18.2, 22.7], mask=[False, True]),
+])
+def test_magnitude2cps_preserves_values_types_and_mask_behavior(magnitude, monkeypatch):
+    from unittest.mock import Mock
+    import chalcedon.imaging as imaging
+    from tdpy.astro import flux_from_magnitude_at_zeropoint
+
+    shared = Mock(wraps=flux_from_magnitude_at_zeropoint)
+    monkeypatch.setattr(imaging, 'flux_from_magnitude_at_zeropoint', shared)
+    expected = 10.0**(-0.4 * (np.asarray(magnitude) - 25.3))
+    actual = imaging.magnitude2cps(magnitude, 25.3)
+    np.testing.assert_array_equal(actual, expected)
+    assert type(actual) is type(expected)
+    assert np.asarray(actual).dtype == np.asarray(expected).dtype
+    shared.assert_called_once()
+    assert not np.ma.isMaskedArray(shared.call_args.args[0])
+
+
+def test_magnitude2cps_uses_tdpy():
+    import subprocess
+    import sys
+
+    code = '''
+import numpy as np
+import tdpy.astro
+import tdpy.util
+assert callable(tdpy.astro.flux_from_magnitude_at_zeropoint)
+import chalcedon.imaging as imaging
+magnitude = np.ma.array([18.2, 22.7], mask=[False, True])
+expected = 10.0**(-0.4 * (np.asarray(magnitude) - 25.3))
+actual = imaging.magnitude2cps(magnitude, 25.3)
+np.testing.assert_array_equal(actual, expected)
+assert type(actual) is type(expected)
+assert actual.dtype == expected.dtype
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize('cps', [
+    2.5,
+    np.float32(0.3),
+    np.array([0.3, 10., np.nan, np.inf], dtype=np.float32),
+    np.ma.array([1., 10.], mask=[False, True]),
+])
+def test_cps2magnitude_preserves_values_types_and_masks(cps, monkeypatch):
+    from unittest.mock import Mock
+    import chalcedon.imaging as imaging
+    from tdpy.astro import magnitude_from_flux_at_zeropoint
+
+    assert imaging._magnitude_from_flux_at_zeropoint is magnitude_from_flux_at_zeropoint
+    shared = Mock(wraps=magnitude_from_flux_at_zeropoint)
+    monkeypatch.setattr(imaging, '_magnitude_from_flux_at_zeropoint', shared)
+    expected = 25.3 - 2.5 * np.log10(cps)
+    actual = imaging.cps2magnitude(cps, 25.3)
+    np.testing.assert_array_equal(np.ma.getdata(actual), np.ma.getdata(expected))
+    np.testing.assert_array_equal(np.ma.getmaskarray(actual), np.ma.getmaskarray(expected))
+    assert type(actual) is type(expected)
+    assert np.asarray(actual).dtype == np.asarray(expected).dtype
+    shared.assert_called_once_with(cps, 25.3, zeropoint_first=True)
+
+
+@pytest.mark.parametrize('cps', [0., -1., [1., 0.], np.ma.array([1., -1.], mask=[False, True])])
+def test_cps2magnitude_retains_nonpositive_rejection(cps):
+    from chalcedon.imaging import cps2magnitude
+
+    with pytest.raises(ValueError, match='Count rate must be positive'):
+        cps2magnitude(cps, 25.3)
+
+
+def test_cps2magnitude_uses_shared_tdpy():
+    import subprocess
+    import sys
+
+    code = '''
+import numpy as np
+import tdpy.astro
+import tdpy.util
+assert callable(tdpy.astro.magnitude_from_flux_at_zeropoint)
+import chalcedon.imaging as imaging
+values = np.ma.array([1., 10.], mask=[False, True])
+expected = 25.3 - 2.5 * np.log10(values)
+actual = imaging.cps2magnitude(values, 25.3)
+np.testing.assert_array_equal(np.ma.getdata(actual), np.ma.getdata(expected))
+np.testing.assert_array_equal(np.ma.getmaskarray(actual), np.ma.getmaskarray(expected))
+assert type(actual) is type(expected)
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
 def test_native_light_profiles_have_correct_total_flux_normalization():
     light = LightModel(['SERSIC_ELLIPSE'])
     parameters = [{'R_sersic': 0.3, 'n_sersic': 1.0, 'e1': 0.2, 'e2': 0.1, 'magnitude': 23.0}]
@@ -109,19 +204,30 @@ def test_multiple_source_renderer_validates_redshifts(redshifts):
                    source_redshift_list=redshifts)
 
 
-def test_multiple_source_example_uses_native_scene_and_saves_reproducible_outputs(tmp_path):
+def test_multiple_source_example_uses_native_scene_and_saves_reproducible_outputs(tmp_path, monkeypatch):
     import json
     from pathlib import Path
     import runpy
+    from unittest.mock import Mock
+    from tdpy.paths import local_second_timestamp
+    from tdpy.verbosity import print
 
     example = runpy.run_path(Path(__file__).parents[1] / 'examples' / 'multiple_source_planes.py')
+    namespace = example['run_example'].__globals__
+    assert namespace['local_second_timestamp'] is local_second_timestamp
+    timestamp = Mock(return_value='20261128_123456')
+    monkeypatch.setitem(namespace, 'local_second_timestamp', timestamp)
     images, extent, inputs = example['build_scene']()
     np.testing.assert_allclose(images[2], images[0] + images[1], rtol=1e-14, atol=1e-15)
     assert np.isfinite(images).all() and np.all(images >= 0.0)
     assert all(image.max() > 0.0 for image in images)
     assert inputs['simulated'] and inputs['source_redshifts'] == [0.5, 1.5]
     outputs = example['run_example'](tmp_path)
+    timestamp.assert_called_once_with()
     assert outputs['figure'].is_file()
+    assert outputs['figure'].name == 'chalcedon_multiple_source_planes_20261128_123456.png'
+    assert outputs['data'].name == 'multiple_source_planes_20261128_123456.npz'
+    assert outputs['bokeh'].name == 'chalcedon_multiple_source_planes_20261128_123456.html'
     with np.load(outputs['data'], allow_pickle=False) as saved:
         np.testing.assert_array_equal(saved['images'], images)
         np.testing.assert_array_equal(saved['extent'], extent)
@@ -132,14 +238,66 @@ def test_multiple_source_example_uses_native_scene_and_saves_reproducible_output
         pass
     else:
         assert 'Combined image' in outputs['bokeh'].read_text(encoding='utf-8')
+    print(f"Reading from {outputs['data']}...")
+    saved_data = outputs['data'].read_bytes()
+    with pytest.raises(FileExistsError):
+        example['run_example'](tmp_path)
+    print(f"Reading from {outputs['data']}...")
+    assert outputs['data'].read_bytes() == saved_data
+    assert timestamp.call_count == 2
+
+
+@pytest.mark.parametrize('kind', ['multiple', 'halo'])
+def test_source_plane_examples_separate_dark_and_white_outputs(tmp_path, monkeypatch, kind):
+    from pathlib import Path
+    import runpy
+    from PIL import Image
+
+    example = runpy.run_path(Path(__file__).parents[1] / 'examples' / 'multiple_source_planes.py')
+    runner = example['run_example' if kind == 'multiple' else 'run_halo_redshift_comparison']
+    namespace = runner.__globals__
+    monkeypatch.setitem(namespace, 'local_second_timestamp', lambda: '20261129_120000')
+    monkeypatch.setitem(namespace, 'utc_microsecond_timestamp', lambda: '20261129_120000_000001')
+    if kind == 'halo':
+        truth = np.ones((2, 4, 4))
+        fitted = truth * 0.9
+        monkeypatch.setitem(namespace, 'compare_halo_redshifts', lambda: (
+            truth, truth, fitted, (-1, 1, -1, 1),
+            {'source_redshifts': [0.5, 1.5], 'fractional_l2_after': [0.1, 0.1]},
+        ))
+    white = runner(tmp_path)
+    original = white['figure'].read_bytes()
+    dark = runner(tmp_path, typevisuback='dark')
+    assert 'darktheme' not in white['figure'].stem.split('_')
+    assert 'darktheme' in dark['figure'].stem.split('_')
+    assert white['figure'].read_bytes() == original
+    assert white['data'] != dark['data'] and white['data'].is_file() and dark['data'].is_file()
+    if kind == 'multiple':
+        assert 'darktheme' in dark['bokeh'].stem.split('_')
+    with Image.open(dark['figure']) as image:
+        assert image.convert('RGB').getpixel((0, 0)) == (0, 0, 0)
+    with pytest.raises(FileExistsError):
+        runner(tmp_path, typevisuback='dark')
 
 
 def test_halo_redshift_comparison_fits_far_source_and_holds_near_source_fixed(tmp_path):
+    import hashlib
     import json
     from pathlib import Path
     import runpy
+    from unittest.mock import Mock
+    from tdpy.paths import utc_microsecond_timestamp
+    from tdpy.serialization import file_sha256
+    from tdpy.verbosity import print
 
     example = runpy.run_path(Path(__file__).parents[1] / 'examples' / 'multiple_source_planes.py')
+    namespace = example['run_halo_redshift_comparison'].__globals__
+    assert namespace['file_sha256'] is file_sha256
+    shared_hash = Mock(wraps=file_sha256)
+    namespace['file_sha256'] = shared_hash
+    assert namespace['utc_microsecond_timestamp'] is utc_microsecond_timestamp
+    shared_time = Mock(return_value='20261124_120102_000003')
+    namespace['utc_microsecond_timestamp'] = shared_time
     truth, before, fitted, extent, metadata = example['compare_halo_redshifts']()
     assert truth.shape == before.shape == fitted.shape == (2, 101, 101)
     assert np.isfinite(fitted).all() and np.all(fitted >= 0)
@@ -155,13 +313,122 @@ def test_halo_redshift_comparison_fits_far_source_and_holds_near_source_fixed(tm
     example['run_halo_redshift_comparison'].__globals__['compare_halo_redshifts'] = (
         lambda: (truth, before, fitted, extent, metadata))
     outputs = example['run_halo_redshift_comparison'](tmp_path)
+    assert shared_hash.call_count == 2
+    assert all(call.args == (Path(namespace['__file__']),)
+               and call.kwargs == {'display_path': Path(namespace['__file__']).name}
+               for call in shared_hash.call_args_list)
+    shared_time.assert_called_once_with()
+    assert all('20261124_120102_000003' in path.name for path in outputs.values())
+    assert outputs['figure'].name.startswith('chalcedon_halo_redshift_comparison_')
+    assert outputs['data'].name.startswith('halo_redshift_comparison_')
     with np.load(outputs['data'], allow_pickle=False) as saved:
         np.testing.assert_array_equal(saved['truth'], truth)
         np.testing.assert_array_equal(saved['before'], before)
         np.testing.assert_array_equal(saved['fitted'], fitted)
         np.testing.assert_array_equal(saved['residual'], fitted - truth)
         assert json.loads(str(saved['inputs']))['comparison_is_noiseless']
+        print(f"Reading from {namespace['__file__']}...")
+        assert json.loads(str(saved['inputs']))['source_sha256'] == hashlib.sha256(Path(namespace['__file__']).read_bytes()).hexdigest()
     assert outputs['figure'].stat().st_size > 1000
+
+
+def test_halo_comparison_rejects_source_changes_before_writing(tmp_path):
+    from pathlib import Path
+    import runpy
+    from unittest.mock import Mock
+    from tdpy.serialization import file_sha256
+
+    example = runpy.run_path(Path(__file__).parents[1] / 'examples' / 'multiple_source_planes.py')
+    namespace = example['run_halo_redshift_comparison'].__globals__
+    assert namespace['file_sha256'] is file_sha256
+    shared_hash = Mock(side_effect=['before', 'after'])
+    namespace['file_sha256'] = shared_hash
+    namespace['compare_halo_redshifts'] = Mock(return_value=(None, None, None, None, None))
+    with pytest.raises(RuntimeError, match='source changed'):
+        example['run_halo_redshift_comparison'](tmp_path)
+    assert shared_hash.call_count == 2
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('normalize', [False, True])
+@pytest.mark.parametrize('factor', [1, 2])
+@pytest.mark.parametrize('sampling_factor', [1, 2, 3])
+def test_pixel_psf_reuses_sum_normalization(dtype, normalize, factor, sampling_factor, monkeypatch):
+    from unittest.mock import Mock
+    import chalcedon.imaging as imaging
+    from tdpy.statistics import normalize_by_sum
+
+    kernel = (np.arange(36, dtype=dtype).reshape(6, 6) + 1) / 37
+    original = kernel.copy()
+    image = np.arange(63, dtype=dtype).reshape(7, 9)
+    original_image = image.copy()
+    options = dict(kernel_point_source=kernel, kernel_point_source_normalisation=normalize,
+                   point_source_supersampling_factor=factor)
+    monkeypatch.setattr(imaging, 'normalize_by_sum', lambda values: values / values.sum())
+    reference = imaging.PSF('PIXEL', **options)
+    expected = reference.convolve(image, 0.1, sampling_factor=sampling_factor)
+
+    shared = Mock(wraps=normalize_by_sum)
+    monkeypatch.setattr(imaging, 'normalize_by_sum', shared)
+    actual = imaging.PSF('PIXEL', **options)
+    result = actual.convolve(image, 0.1, sampling_factor=sampling_factor)
+
+    np.testing.assert_array_equal(actual.input_kernel, reference.input_kernel)
+    np.testing.assert_array_equal(actual.kernel_point_source, reference.kernel_point_source)
+    np.testing.assert_array_equal(result, expected)
+    np.testing.assert_array_equal(kernel, original)
+    np.testing.assert_array_equal(image, original_image)
+    assert result.dtype == expected.dtype
+    assert shared.call_count == int(normalize) + 1 + int(sampling_factor != factor)
+
+
+@pytest.mark.parametrize('kernel', [
+    np.ma.array([[1., 100.], [1., 1.]], mask=[[False, True], [False, False]]),
+    np.array([[1. + 0j, 2.], [3., 4.]]),
+    np.array([[1. + 2j, 2.], [3., 4.]]),
+])
+def test_pixel_psf_rejects_masked_or_complex_kernels(kernel):
+    original = kernel.copy()
+    with pytest.raises(ValueError, match='unmasked real'):
+        PSF('PIXEL', kernel_point_source=kernel)
+    np.testing.assert_array_equal(kernel, original)
+    np.testing.assert_array_equal(np.ma.getmaskarray(kernel), np.ma.getmaskarray(original))
+
+
+def test_pixel_psf_accepts_fully_unmasked_kernel():
+    values = np.array([[1., 2.], [3., 4.]])
+    kernel = np.ma.array(values, mask=False)
+    actual = PSF('PIXEL', kernel_point_source=kernel)
+    expected = PSF('PIXEL', kernel_point_source=values)
+    np.testing.assert_array_equal(actual.input_kernel, expected.input_kernel)
+    np.testing.assert_array_equal(actual.kernel_point_source, expected.kernel_point_source)
+    np.testing.assert_array_equal(kernel.data, values)
+    assert not np.ma.is_masked(kernel)
+
+
+def test_pixel_psf_rejects_resampling_that_erases_the_kernel():
+    kernel = np.zeros((3, 3))
+    kernel[1, 1] = 1.
+    original = kernel.copy()
+    with np.errstate(all='raise'):
+        with pytest.raises(ValueError, match='Resampled PSF kernel'):
+            PSF('PIXEL', kernel_point_source=kernel, point_source_supersampling_factor=3)
+    np.testing.assert_array_equal(kernel, original)
+
+
+def test_pixel_psf_rejects_erased_kernel_at_convolution():
+    kernel = np.zeros((11, 11))
+    kernel[0, 5] = 1.
+    psf = PSF('PIXEL', kernel_point_source=kernel, point_source_supersampling_factor=4)
+    image = np.zeros((9, 9))
+    image[4, 4] = 1.
+    original = image.copy()
+    with np.errstate(all='raise'):
+        with pytest.raises(ValueError, match='Resampled PSF kernel'):
+            psf.convolve(image, 0.1, sampling_factor=2)
+    np.testing.assert_array_equal(image, original)
+    assert np.isfinite(psf.kernel_point_source).all()
 
 
 def test_native_pixel_coordinates_roundtrip_and_psf_conserves_flux():
@@ -228,6 +495,62 @@ def test_native_oversampling_preserves_gaussian_count_rate_and_psf_throughput():
     psf = PSF('PIXEL', kernel_point_source=np.full((3, 3), 0.8 / 9.0),
               kernel_point_source_normalisation=False)
     assert psf.convolve(impulse, 0.1).sum() == pytest.approx(0.8)
+
+
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('model', ['GAUSSIAN', 'GAUSSIAN_ELLIPSE', 'SHAPELETS'])
+def test_source_profiles_reuse_gaussian_peak_exactly(dtype, model, monkeypatch):
+    from unittest.mock import Mock
+    import chalcedon.imaging as imaging
+    from tdpy.numerics import gaussian_peak_profile
+
+    xpos = np.array([[-.7, 0., .9], [.3, -.2, .4]], dtype=dtype)
+    ypos = np.array([[.4, -.1, .2], [-.8, .6, 0.]], dtype=dtype)
+    original_x, original_y = xpos.copy(), ypos.copy()
+    parameters = {'amp': 2.3, 'sigma': .35, 'center_x': .1, 'center_y': -.2, 'e1': .1, 'e2': -.15}
+    if model == 'SHAPELETS':
+        parameters = {'amp': [1., .2, -.3, .4, -.5, .6], 'beta': .35, 'n_max': 2,
+                      'center_x': .1, 'center_y': -.2}
+    light = LightModel([model])
+    assert imaging.gaussian_peak_profile is gaussian_peak_profile
+    monkeypatch.setattr(imaging, 'gaussian_peak_profile',
+                        lambda values, center, width: np.exp(-0.5 * (values / width)**2))
+    expected = light.surface_brightness(xpos, ypos, [parameters])
+    shared = Mock(wraps=gaussian_peak_profile)
+    monkeypatch.setattr(imaging, 'gaussian_peak_profile', shared)
+    actual = light.surface_brightness(xpos, ypos, [parameters])
+    np.testing.assert_array_equal(actual, expected)
+    assert actual.dtype == expected.dtype
+    np.testing.assert_array_equal(xpos, original_x)
+    np.testing.assert_array_equal(ypos, original_y)
+    assert shared.call_count == (12 if model == 'SHAPELETS' else 1)
+    assert all(call.args[1] == 0 for call in shared.call_args_list)
+
+
+def test_source_profiles_use_tdpy_gaussian():
+    import subprocess
+    import sys
+
+    code = '''
+import numpy as np
+import tdpy.numerics
+import tdpy.util
+assert callable(tdpy.numerics.gaussian_peak_profile)
+from chalcedon import LightModel
+import chalcedon.imaging as imaging
+x = np.array([-.5, 0., .5], dtype=np.float32)
+y = np.array([.25, 0., -.25], dtype=np.float32)
+sigma = .4
+fallback = imaging.gaussian_peak_profile
+imaging.gaussian_peak_profile = lambda values, center, width: np.exp(-0.5 * (values / width)**2)
+light = LightModel(['GAUSSIAN'])
+expected = light.surface_brightness(x, y, [{'sigma': sigma}])
+imaging.gaussian_peak_profile = fallback
+actual = light.surface_brightness(x, y, [{'sigma': sigma}])
+np.testing.assert_array_equal(actual, expected)
+'''
+    result = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_native_shapelet_coefficients_preserve_serialized_order_and_normalization():

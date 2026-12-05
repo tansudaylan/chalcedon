@@ -4,9 +4,7 @@
 from tdpy.verbosity import print
 
 import argparse
-import hashlib
 import json
-from datetime import datetime, timezone
 from pathlib import Path
 
 import matplotlib
@@ -19,9 +17,12 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from PIL import Image
 
 import chalcedon
+from chalcedon.paths import prefix_visual_filename
 from chalcedon.strong_lensing import LensEquationSolver, LensModel, LensModelExtensions
 from tdpy.cli import add_plot_arguments
-from tdpy.plotting import plot_background_colors, save_plot, themed_plot
+from tdpy.paths import utc_second_timestamp
+from tdpy.plotting import plot_background_colors, save_plot, themed_plot, visual_theme_path
+from tdpy.serialization import file_sha256
 
 
 def evaluate_moving_lens(phase: float, grid_scale: float = 0.04) -> dict:
@@ -66,7 +67,7 @@ def evaluate_moving_lens(phase: float, grid_scale: float = 0.04) -> dict:
 def run_moving_animation(output_path: Path, *, frame_count: int = 48,
                          duration_ms: int = 80, grid_scale: float = 0.04) -> dict:
     """Animate native image solutions and critical curves for prescribed angular tracks."""
-    output_path = Path(output_path)
+    output_path = visual_theme_path(prefix_visual_filename(Path(output_path)))
     metadata_path = output_path.with_suffix(".json")
     if output_path.suffix != ".gif":
         raise ValueError("The moving-lens animation requires a .gif output")
@@ -138,11 +139,10 @@ def run_moving_animation(output_path: Path, *, frame_count: int = 48,
                              "max_lens_equation_residual_arcsec": result["max_lens_equation_residual_arcsec"]})
         finally:
             plt.close(figure)
-    print(f"Reading from {Path(__file__)}...")
     metadata = {"profiles": ["SIS", "SHEAR"], "theta_E_arcsec": 0.9,
                 "shear": [0.18, 0.04], "grid_scale_arcsec": grid_scale,
                 "frame_duration_ms": duration_ms, "background": background,
-                "source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), "frames": rows}
+                "source_sha256": file_sha256(Path(__file__)), "frames": rows}
     output_path.parent.mkdir(parents=True, exist_ok=True)
     print(f"Writing to {output_path}...")
     frames[0].save(output_path, save_all=True, append_images=frames[1:], loop=0,
@@ -186,6 +186,9 @@ def evaluate_lens_model(
 def run_example(output_path: Path) -> dict:
     """Plot the intermediate deflection and resulting magnification."""
 
+    output_path = visual_theme_path(prefix_visual_filename(Path(output_path)))
+    if output_path.exists() or output_path.is_symlink():
+        raise FileExistsError(f"Refusing to overwrite microlens output {output_path}")
     x_grid, y_grid, lens_parameters, output = evaluate_lens_model()
     grid_shape = x_grid.shape
     deflection = np.linalg.norm(output["defltotl"], axis=1).reshape(grid_shape)
@@ -270,7 +273,8 @@ def run_example(output_path: Path) -> dict:
 def parse_arguments():
     parser = add_plot_arguments(argparse.ArgumentParser(
         description="Plot Chalcedon's analytic deflection and magnification maps."))
-    parser.add_argument('--typeplotback', choices=('white', 'dark'), default='white')
+    parser.add_argument('--typevisuback', '--typeplotback', dest='typeplotback',
+                        choices=('white', 'dark'), default='white')
     parser.add_argument('--animate', action='store_true')
     parser.add_argument('--frames', type=int, default=48)
     parser.add_argument('--animation-output', type=Path)
@@ -281,11 +285,17 @@ def main() -> int:
     arguments = parse_arguments()
     visuals_directory = Path(__file__).parent / "visuals"
     if arguments.animate:
-        tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        output = arguments.animation_output or visuals_directory / f"moving_lens_{tag}.gif"
+        tag = utc_second_timestamp()
+        output = visual_theme_path(
+            prefix_visual_filename(arguments.animation_output or visuals_directory / f"moving_lens_{tag}.gif"),
+            arguments.typeplotback,
+        )
         run_moving_animation(output, frame_count=arguments.frames, typeplotback=arguments.typeplotback)
         return 0
-    output_path = visuals_directory / f"microlens_caustic.{arguments.typefileplot}"
+    output_path = visual_theme_path(
+        prefix_visual_filename(visuals_directory / f"microlens_caustic.{arguments.typefileplot}"),
+        arguments.typeplotback,
+    )
     run_example(output_path, typeplotback=arguments.typeplotback)
     return 0
 

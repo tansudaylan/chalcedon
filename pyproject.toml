@@ -24,7 +24,7 @@ dependencies = [
   "numpy",
   "scipy",
   "scikit-image",
-  "tdpy @ git+https://github.com/tansudaylan/tdpy.git@0d51a1af0acc4f62fc6cd742bb1ec3443a8e8eb9"
+  "tdpy @ git+https://github.com/tansudaylan/tdpy.git"
 ]
 
 [project.optional-dependencies]

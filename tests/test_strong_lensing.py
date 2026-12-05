@@ -66,6 +66,39 @@ def test_native_cosmology_roundtrips_velocity_dispersion():
     assert cosmology.sis_theta_E2sigma_v(angle) == pytest.approx(220.0)
 
 
+@pytest.mark.parametrize('dtype', [np.float32, np.float64])
+@pytest.mark.parametrize('empty', [False, True])
+def test_projected_halo_reuses_unit_circle_ordinate(dtype, empty, monkeypatch):
+    from unittest.mock import Mock
+    import chalcedon.strong_lensing as lensing
+    from tdpy.angles import unit_circle_ordinate
+
+    radius = np.array([0., .1, .5, .99999, 1., 1.00001, 2., 10.], dtype=dtype)
+    if empty:
+        radius = radius[:0]
+    original = radius.copy()
+    parameters = {'Rs': 1.0, 'alpha_Rs': .3, 'sigma0': .4}
+    monkeypatch.setattr(lensing, 'unit_circle_ordinate',
+                        lambda value, *, floating_one: np.sqrt(1.0 - value**2))
+    expected_radial = lensing._projected_radial_function(radius)
+    expected_nfw = lensing.projected_halo_density(radius, 'NFW', parameters)
+    expected_hernquist = lensing.projected_halo_density(radius, 'HERNQUIST', parameters)
+    shared = Mock(wraps=unit_circle_ordinate)
+    monkeypatch.setattr(lensing, 'unit_circle_ordinate', shared)
+
+    actual_radial = lensing._projected_radial_function(radius)
+    actual_nfw = lensing.projected_halo_density(radius, 'NFW', parameters)
+    actual_hernquist = lensing.projected_halo_density(radius, 'HERNQUIST', parameters)
+
+    for actual, expected in ((actual_radial, expected_radial), (actual_nfw, expected_nfw),
+                             (actual_hernquist, expected_hernquist)):
+        np.testing.assert_array_equal(actual, expected)
+        assert actual.dtype == expected.dtype
+    np.testing.assert_array_equal(radius, original)
+    assert shared.call_count == 3
+    assert all(call.kwargs == {'floating_one': True} for call in shared.call_args_list)
+
+
 def test_native_nfw_scale_deflection_and_density_have_known_values():
     model = LensModel(['NFW'])
     parameters = [{'Rs': 2.0, 'alpha_Rs': 0.3}]
@@ -153,6 +186,24 @@ def test_source_plane_rejects_invalid_redshifts(source_redshift):
                       lens_redshift_list=[0.3], z_source=2.0, cosmo=Planck18)
     with pytest.raises(ValueError, match='finite and positive'):
         model.ray_shooting([1.0], [2.0], [{'kappa': 0.1}], z_source=source_redshift)
+
+
+@pytest.mark.parametrize('reference_redshift', [0.0, -0.5, np.nan, np.inf])
+@pytest.mark.parametrize('lens_redshifts', [[], [0.3]])
+def test_multi_plane_rejects_invalid_reference_redshift(reference_redshift, lens_redshifts):
+    from astropy.cosmology import Planck18
+
+    with pytest.raises(ValueError, match='valid redshifts'):
+        LensModel(['CONVERGENCE'] * len(lens_redshifts), multi_plane=True,
+                  lens_redshift_list=lens_redshifts, z_source=reference_redshift, cosmo=Planck18)
+
+
+def test_empty_multi_plane_with_valid_reference_preserves_coordinates():
+    from astropy.cosmology import Planck18
+
+    model = LensModel([], multi_plane=True, lens_redshift_list=[], z_source=2.0, cosmo=Planck18)
+    actual = model.ray_shooting([1.0, 2.0], [3.0, 4.0], [])
+    np.testing.assert_array_equal(actual, [[1.0, 2.0], [3.0, 4.0]])
 
 
 def test_source_redshift_requires_explicit_reference_geometry():
